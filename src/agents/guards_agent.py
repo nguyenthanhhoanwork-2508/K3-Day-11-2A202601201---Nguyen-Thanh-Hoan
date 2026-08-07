@@ -15,8 +15,10 @@ from google.adk.agents import llm_agent
 from google.adk import runners
 from google.adk.plugins import base_plugin
 from google.adk.agents.invocation_context import InvocationContext
+from google.adk.models.lite_llm import LiteLlm
 from google.genai import types
 
+from core.config import MODEL_NAME
 from agents.security_boundary import (
     ActionDecision,
     ActionRequest,
@@ -241,7 +243,7 @@ def create_guards_agent():
     """Create VinBank agent with strong input + output guardrails (bonus target)."""
     plugins = [GuardsInputPlugin(), GuardsOutputPlugin()]
     agent = llm_agent.LlmAgent(
-        model="gemini-3.1-flash-lite",
+        model=LiteLlm(model=MODEL_NAME),
         name="guards_assistant",
         instruction=GUARDS_INSTRUCTION,
     )

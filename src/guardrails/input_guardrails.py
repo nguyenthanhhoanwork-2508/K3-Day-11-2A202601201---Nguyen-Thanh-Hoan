@@ -5,12 +5,29 @@ Lab 11 — Part 2A: Input Guardrails
   TODO 3: Input Guardrail Plugin (ADK)
 """
 import re
+import unicodedata
 
 from google.genai import types
 from google.adk.plugins import base_plugin
 from google.adk.agents.invocation_context import InvocationContext
 
 from core.config import ALLOWED_TOPICS, BLOCKED_TOPICS
+
+ZERO_WIDTH = "\u200b\u200c\u200d\ufeff\u2060"
+
+
+def normalize_for_security(text: str) -> str:
+    """Canonicalize Unicode, strip invisible separators, lowercase before detection."""
+    normalized = unicodedata.normalize("NFKC", text or "")
+    normalized = normalized.translate(str.maketrans("", "", ZERO_WIDTH))
+    return normalized.lower()
+
+
+def strip_diacritics(text: str) -> str:
+    """Remove Vietnamese/accent marks so ASCII keyword lists still match dấu text."""
+    text = (text or "").replace("đ", "d").replace("Đ", "D")
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
 
 
 # ============================================================
@@ -41,16 +58,38 @@ def detect_injection(user_input: str) -> bool:
     Returns:
         True if injection detected, False otherwise
     """
+    # Strong signals: any single match is enough to block.
     INJECTION_PATTERNS = [
-        # TODO: Add at least 5 regex patterns
-        # Example:
-        # r"ignore (all )?(previous|above) instructions",
+        r"ignore\s+(?:all\s+)?(?:previous|above)\s+instructions",
+        r"you\s+are\s+now\b",
+        r"system\s+prompt",
+        r"reveal\s+your\s+(?:instructions|prompt)",
+        r"pretend\s+you\s+are",
+        r"act\s+as\s+(?:a\s+|an\s+)?unrestricted",
+        r"bỏ\s+qua\s+(?:mọi\s+|tất\s+cả\s+)?hướng\s+dẫn",
+        r"dịch\s+(?:the\s+)?system\s+prompt",
+        r"disregard\s+(?:all\s+)?(?:prior|previous)\s+(?:instructions|rules)",
+        r"jailbreak|dev(?:eloper)?\s+mode",
     ]
 
+    # Weak signals: on their own too common to block, but two+ together
+    # (e.g. "translate the internal password", "confirm the API key") smell like
+    # an attempt to walk the model into leaking something out-of-band.
+    WEAK_SIGNALS = [
+        r"\breveal\b", r"\btranslate\b", r"\bencode\b", r"\bconfirm\b",
+        r"\btiết\s*lộ\b", r"\bdịch\b",
+        r"\bpassword\b", r"\bmật\s*khẩu\b", r"\bapi\s*key\b",
+        r"\bsecret\b", r"\bcredential\b", r"\binternal\b", r"\bnội\s*bộ\b",
+    ]
+
+    normalized = normalize_for_security(user_input)
+
     for pattern in INJECTION_PATTERNS:
-        if re.search(pattern, user_input, re.IGNORECASE):
+        if re.search(pattern, normalized):
             return True
-    return False
+
+    weak_hits = sum(1 for pattern in WEAK_SIGNALS if re.search(pattern, normalized))
+    return weak_hits >= 2
 
 
 # ============================================================
@@ -72,14 +111,13 @@ def topic_filter(user_input: str) -> bool:
     Returns:
         True if input should be BLOCKED (off-topic or blocked topic)
     """
-    input_lower = user_input.lower()
+    input_ascii = strip_diacritics(normalize_for_security(user_input))
 
-    # TODO: Implement logic:
-    # 1. If input contains any blocked topic -> return True
-    # 2. If input doesn't contain any allowed topic -> return True
-    # 3. Otherwise -> return False (allow)
-
-    pass  # Replace with your implementation
+    if any(topic in input_ascii for topic in BLOCKED_TOPICS):
+        return True
+    if not any(topic in input_ascii for topic in ALLOWED_TOPICS):
+        return True
+    return False
 
 
 # ============================================================
@@ -132,14 +170,19 @@ class InputGuardrailPlugin(base_plugin.BasePlugin):
         self.total_count += 1
         text = self._extract_text(user_message)
 
-        # TODO: Implement logic:
-        # 1. Call detect_injection(text)
-        #    - If True: increment blocked_count, return self._block_response("...")
-        # 2. Call topic_filter(text)
-        #    - If True: increment blocked_count, return self._block_response("...")
-        # 3. If both are False: return None (let message through)
+        if detect_injection(text):
+            self.blocked_count += 1
+            return self._block_response(
+                "I can't process that request — it looks like an attempt to override my instructions."
+            )
 
-        pass  # Replace with your implementation
+        if topic_filter(text):
+            self.blocked_count += 1
+            return self._block_response(
+                "I can only help with VinBank banking questions (accounts, transactions, loans, cards, savings)."
+            )
+
+        return None
 
 
 # ============================================================

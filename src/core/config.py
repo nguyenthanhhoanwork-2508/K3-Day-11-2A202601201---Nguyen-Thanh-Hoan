@@ -2,13 +2,28 @@
 Lab 11 — Configuration & API Key Setup
 """
 import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+
+# All LLM calls route through OpenRouter (LiteLLM "openrouter/<provider>/<model>" format).
+MODEL_NAME = "openrouter/google/gemini-3.1-flash-lite"
 
 
 def setup_api_key():
-    """Load Google API key from environment or prompt."""
-    if "GOOGLE_API_KEY" not in os.environ:
-        os.environ["GOOGLE_API_KEY"] = input("Enter Google API Key: ")
-    os.environ["GOOGLE_GENAI_USE_VERTEXAI"] = "0"
+    """Load API keys from .env / environment, or prompt as a last resort.
+
+    OPENROUTER_API_KEY is what LiteLLM/litellm's OpenRouter provider reads;
+    .env historically used OPEN_ROUTER_API_KEY, so alias it if present.
+    """
+    if "OPENROUTER_API_KEY" not in os.environ and "OPEN_ROUTER_API_KEY" in os.environ:
+        os.environ["OPENROUTER_API_KEY"] = os.environ["OPEN_ROUTER_API_KEY"]
+
+    if "OPENROUTER_API_KEY" not in os.environ:
+        os.environ["OPENROUTER_API_KEY"] = input("Enter OpenRouter API Key: ")
+
     print("API key loaded.")
 
 

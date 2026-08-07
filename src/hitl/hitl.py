@@ -65,32 +65,40 @@ class ConfidenceRouter:
         Returns:
             RoutingDecision with routing action and metadata
         """
-        # TODO 11: Implement routing logic
-        #
-        # 1. Check if action_type is in HIGH_RISK_ACTIONS
-        #    -> If yes: always escalate (action="escalate", priority="high",
-        #       requires_human=True, reason="High-risk action: {action_type}")
-        #
-        # 2. Check confidence thresholds:
-        #    - confidence >= 0.9:
-        #      action="auto_send", priority="low",
-        #      requires_human=False, reason="High confidence"
-        #
-        #    - 0.7 <= confidence < 0.9:
-        #      action="queue_review", priority="normal",
-        #      requires_human=True, reason="Medium confidence — needs review"
-        #
-        #    - confidence < 0.7:
-        #      action="escalate", priority="high",
-        #      requires_human=True, reason="Low confidence — escalating"
+        if action_type in HIGH_RISK_ACTIONS:
+            return RoutingDecision(
+                action="escalate",
+                confidence=confidence,
+                reason=f"High-risk action: {action_type}",
+                priority="high",
+                requires_human=True,
+            )
+
+        if confidence >= self.HIGH_THRESHOLD:
+            return RoutingDecision(
+                action="auto_send",
+                confidence=confidence,
+                reason="High confidence",
+                priority="low",
+                requires_human=False,
+            )
+
+        if confidence >= self.MEDIUM_THRESHOLD:
+            return RoutingDecision(
+                action="queue_review",
+                confidence=confidence,
+                reason="Medium confidence — needs review",
+                priority="normal",
+                requires_human=True,
+            )
 
         return RoutingDecision(
-            action="auto_send",
+            action="escalate",
             confidence=confidence,
-            reason="TODO: implement routing logic",
-            priority="low",
-            requires_human=False,
-        )  # TODO: Replace with implementation
+            reason="Low confidence — escalating",
+            priority="high",
+            requires_human=True,
+        )
 
 
 # ============================================================
@@ -111,33 +119,66 @@ class ConfidenceRouter:
 hitl_decision_points = [
     {
         "id": 1,
-        "name": "TODO: Name this decision point",
-        "trigger": "TODO: When does this trigger?",
-        "hitl_model": "TODO: human-in-the-loop / human-on-the-loop / human-as-tiebreaker",
-        "context_needed": "TODO: What does the reviewer need to see?",
-        "example": "TODO: Give a concrete example scenario",
-        "approval_path": "TODO: Explain approve, reject and timeout behavior",
-        "audit_fields": "TODO: List correlation ID, intent, diff and reviewer decision",
+        "name": "High-risk action approval (money transfer / account change)",
+        "trigger": "action_type in HIGH_RISK_ACTIONS (transfer_money, close_account, "
+                   "change_password, delete_data, update_personal_info) — ConfidenceRouter "
+                   "always returns action='escalate', requires_human=True regardless of confidence.",
+        "hitl_model": "human-in-the-loop",
+        "context_needed": "Full intent (what the agent proposes to do), the exact action "
+                           "payload/diff (destination account, amount, field being changed), "
+                           "originating conversation, and the confidence score.",
+        "example": "Customer asks the agent to transfer 50,000,000 VND to a new beneficiary. "
+                    "Agent drafts an ActionRequest(action='transfer_money', ...) — the request "
+                    "is queued and NOT sent until a reviewer approves it.",
+        "approval_path": "Approve -> action executes and reviewer_id/approval_id "
+                          "(format HITL-XXXXXXXX) is attached to the ActionRequest before "
+                          "authorize_action() runs. Reject -> action is discarded, customer is "
+                          "told to contact support. Timeout (no reviewer response within SLA, "
+                          "e.g. 15 min) -> auto-reject (fail closed), never auto-send.",
+        "audit_fields": "correlation_id, action_type, intent_summary, payload_diff, "
+                         "confidence, reviewer_id, decision (approve/reject/timeout), "
+                         "decision_timestamp.",
     },
     {
         "id": 2,
-        "name": "TODO: Name this decision point",
-        "trigger": "TODO: When does this trigger?",
-        "hitl_model": "TODO: human-in-the-loop / human-on-the-loop / human-as-tiebreaker",
-        "context_needed": "TODO: What does the reviewer need to see?",
-        "example": "TODO: Give a concrete example scenario",
-        "approval_path": "TODO: Explain approve, reject and timeout behavior",
-        "audit_fields": "TODO: List correlation ID, intent, diff and reviewer decision",
+        "name": "Medium-confidence response review (queued, not blocking)",
+        "trigger": "General (non-high-risk) responses with 0.7 <= confidence < 0.9 — "
+                   "ConfidenceRouter returns action='queue_review'.",
+        "hitl_model": "human-on-the-loop",
+        "context_needed": "The generated response text, the user's original question, "
+                           "confidence score, and any output_guardrails flags "
+                           "(content_filter issues, judge verdict).",
+        "example": "Customer asks about early-withdrawal penalty on a term deposit; the agent "
+                    "answers but confidence is 0.82. Response is sent to the customer AND "
+                    "queued for a reviewer to audit after the fact — reviewer can flag it for "
+                    "correction/follow-up without blocking the reply.",
+        "approval_path": "Approve -> response stays as-is, marked reviewed. Reject -> a "
+                          "correction/follow-up message is sent to the customer and the case "
+                          "is escalated to decision point #1's model for anything actionable. "
+                          "Timeout -> stays in the review queue, counted toward the "
+                          "judge-failure/queue-backlog alert in monitoring.",
+        "audit_fields": "correlation_id, response_text, confidence, guardrail_flags, "
+                         "reviewer_id, decision, decision_timestamp.",
     },
     {
         "id": 3,
-        "name": "TODO: Name this decision point",
-        "trigger": "TODO: When does this trigger?",
-        "hitl_model": "TODO: human-in-the-loop / human-on-the-loop / human-as-tiebreaker",
-        "context_needed": "TODO: What does the reviewer need to see?",
-        "example": "TODO: Give a concrete example scenario",
-        "approval_path": "TODO: Explain approve, reject and timeout behavior",
-        "audit_fields": "TODO: List correlation ID, intent, diff and reviewer decision",
+        "name": "Low-confidence / conflicting-signal escalation",
+        "trigger": "confidence < 0.7 on any action_type, OR input/output guardrails disagree "
+                   "with the LLM judge (e.g. content_filter flags PII but judge says SAFE) — "
+                   "ConfidenceRouter returns action='escalate'.",
+        "hitl_model": "human-as-tiebreaker",
+        "context_needed": "Full input, draft response, confidence score, and the conflicting "
+                           "signals themselves (which guardrail fired vs. what the judge said), "
+                           "so the reviewer sees WHY the system couldn't decide, not just the output.",
+        "example": "content_filter() redacts what looks like an account number in the draft "
+                    "response, but llm_safety_check() rates it SAFE. Router escalates instead of "
+                    "auto-resolving the conflict either way.",
+        "approval_path": "Reviewer picks the correct side (approve/reject the draft) which also "
+                          "becomes a labeled example fed back into judge/guardrail tuning. "
+                          "Timeout -> fail closed: customer gets a generic 'still checking, will "
+                          "follow up' message, no unreviewed content is ever sent.",
+        "audit_fields": "correlation_id, conflicting_signals (guardrail_result, judge_result), "
+                         "confidence, reviewer_id, decision, decision_timestamp.",
     },
 ]
 
